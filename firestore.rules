@@ -1,0 +1,757 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== CORE PRIMITIVES ====================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdmin() {
+      return isVerified() && request.auth.token.email == 'motovlogershinestunt@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNum(val) {
+      return val is int || val is float;
+    }
+
+    // ==================== TENANT / RBAC HELPERS ====================
+
+    function businessExists(businessId) {
+      return exists(/databases/$(database)/documents/businesses/$(businessId));
+    }
+
+    function businessExistsAfter(businessId) {
+      return existsAfter(/databases/$(database)/documents/businesses/$(businessId));
+    }
+
+    function getBusiness(businessId) {
+      return get(/databases/$(database)/documents/businesses/$(businessId)).data;
+    }
+
+    function getBusinessAfter(businessId) {
+      return getAfter(/databases/$(database)/documents/businesses/$(businessId)).data;
+    }
+
+    function isBusinessActive(businessId) {
+      return businessExists(businessId) && getBusiness(businessId).status == 'active';
+    }
+
+    function isBusinessOwner(businessId) {
+      return isVerified() && businessExists(businessId) && getBusiness(businessId).ownerUid == request.auth.uid;
+    }
+
+    function isBusinessOwnerAfter(businessId) {
+      return isVerified() && businessExistsAfter(businessId) && getBusinessAfter(businessId).ownerUid == request.auth.uid;
+    }
+
+    function memberExists(businessId) {
+      return exists(/databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid));
+    }
+
+    function getMember(businessId) {
+      return get(/databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid)).data;
+    }
+
+    function isActiveMember(businessId) {
+      return isVerified() && isBusinessActive(businessId) && memberExists(businessId) && getMember(businessId).active == true;
+    }
+
+    function isBusinessAdmin(businessId) {
+      return isSuperAdmin() ||
+        isBusinessOwner(businessId) ||
+        (isActiveMember(businessId) && getMember(businessId).role == 'business_admin');
+    }
+
+    function canAccessBusiness(businessId) {
+      return isSuperAdmin() || isBusinessOwner(businessId) || isActiveMember(businessId);
+    }
+
+    function hasPermission(businessId, permKey) {
+      return isSuperAdmin() ||
+        isBusinessOwner(businessId) ||
+        (isActiveMember(businessId) && (
+          getMember(businessId).role == 'business_admin' ||
+          getMember(businessId).permissions[permKey] == true
+        ));
+    }
+
+    function hasValidPendingInvite(businessId, inviteId, perms) {
+      return isValidId(inviteId) &&
+        exists(/databases/$(database)/documents/staffInvites/$(inviteId)) &&
+        get(/databases/$(database)/documents/staffInvites/$(inviteId)).data.businessId == businessId &&
+        get(/databases/$(database)/documents/staffInvites/$(inviteId)).data.email == request.auth.token.email &&
+        get(/databases/$(database)/documents/staffInvites/$(inviteId)).data.status == 'pending' &&
+        get(/databases/$(database)/documents/staffInvites/$(inviteId)).data.permissions == perms;
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+
+    function isValidPermissions(p) {
+      return p is map &&
+        p.keys().hasAll([
+          'canCreateChallan', 'canEditChallan', 'canDeleteChallan',
+          'canViewFinancials', 'canManageCustomers', 'canRecordPayments'
+        ]) &&
+        p.keys().hasOnly([
+          'canCreateChallan', 'canEditChallan', 'canDeleteChallan',
+          'canViewFinancials', 'canManageCustomers', 'canRecordPayments'
+        ]) &&
+        p.canCreateChallan is bool &&
+        p.canEditChallan is bool &&
+        p.canDeleteChallan is bool &&
+        p.canViewFinancials is bool &&
+        p.canManageCustomers is bool &&
+        p.canRecordPayments is bool;
+    }
+
+    function isValidBusinessProfile(prof) {
+      return prof is map &&
+        prof.keys().hasAll([
+          'businessName', 'tagline', 'proprietorName', 'address',
+          'mobileNumbers', 'headerGreeting', 'logoText', 'khataLabel',
+          'challanPrefix', 'nextChallanNo', 'defaultFreightRatePerTon'
+        ]) &&
+        prof.keys().hasOnly([
+          'businessName', 'tagline', 'proprietorName', 'address',
+          'mobileNumbers', 'headerGreeting', 'logoText', 'khataLabel',
+          'challanPrefix', 'nextChallanNo', 'defaultFreightRatePerTon'
+        ]) &&
+        isStr(prof.businessName, 1, 160) &&
+        isStr(prof.tagline, 0, 200) &&
+        isStr(prof.proprietorName, 0, 120) &&
+        isStr(prof.address, 0, 300) &&
+        isStr(prof.mobileNumbers, 0, 120) &&
+        isStr(prof.headerGreeting, 0, 120) &&
+        isStr(prof.logoText, 0, 40) &&
+        isStr(prof.khataLabel, 0, 80) &&
+        isStr(prof.challanPrefix, 0, 24) &&
+        isNum(prof.nextChallanNo) && prof.nextChallanNo >= 1 && prof.nextChallanNo <= 9999999 &&
+        isNum(prof.defaultFreightRatePerTon) && prof.defaultFreightRatePerTon >= 0 && prof.defaultFreightRatePerTon <= 1000000;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'businessId', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'businessId', 'role', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        isStr(data.email, 3, 200) &&
+        isStr(data.displayName, 0, 120) &&
+        isStr(data.businessId, 0, 128) &&
+        data.role in ['super_admin', 'business_admin', 'staff', 'pending'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBusiness(data, businessId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'ownerEmail', 'status',
+          'planLimitChallans', 'planLimitStaff', 'challanCount', 'staffCount',
+          'profile', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'ownerEmail', 'status',
+          'planLimitChallans', 'planLimitStaff', 'challanCount', 'staffCount',
+          'profile', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == businessId &&
+        isValidId(data.id) &&
+        isValidId(data.ownerUid) &&
+        isStr(data.ownerEmail, 3, 200) &&
+        data.status in ['pending', 'active', 'suspended'] &&
+        isNum(data.planLimitChallans) && data.planLimitChallans >= 0 && data.planLimitChallans <= 10000000 &&
+        isNum(data.planLimitStaff) && data.planLimitStaff >= 0 && data.planLimitStaff <= 10000 &&
+        isNum(data.challanCount) && data.challanCount >= 0 &&
+        isNum(data.staffCount) && data.staffCount >= 0 &&
+        isValidBusinessProfile(data.profile) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, businessId, memberUid) {
+      return data.keys().hasAll([
+          'uid', 'businessId', 'email', 'name', 'phone',
+          'roleTitle', 'role', 'active', 'inviteId', 'permissions', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'businessId', 'email', 'name', 'phone',
+          'roleTitle', 'role', 'active', 'inviteId', 'permissions', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == memberUid &&
+        isValidId(data.uid) &&
+        data.businessId == businessId &&
+        isStr(data.email, 3, 200) &&
+        isStr(data.name, 1, 120) &&
+        isStr(data.phone, 0, 40) &&
+        isStr(data.roleTitle, 0, 80) &&
+        data.role in ['business_admin', 'staff'] &&
+        data.active is bool &&
+        isStr(data.inviteId, 0, 128) &&
+        isValidPermissions(data.permissions) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffInvite(data, inviteId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'businessName', 'email', 'name', 'phone',
+          'roleTitle', 'permissions', 'status', 'invitedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'businessId', 'businessName', 'email', 'name', 'phone',
+          'roleTitle', 'permissions', 'status', 'invitedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == inviteId &&
+        isValidId(data.id) &&
+        isValidId(data.businessId) &&
+        isStr(data.businessName, 1, 160) &&
+        isStr(data.email, 3, 200) &&
+        isStr(data.name, 1, 120) &&
+        isStr(data.phone, 0, 40) &&
+        isStr(data.roleTitle, 0, 80) &&
+        isValidPermissions(data.permissions) &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        isValidId(data.invitedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data, businessId, customerId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'name', 'address', 'phone',
+          'openingBalance', 'currentBalance', 'notes',
+          'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'businessId', 'name', 'address', 'phone',
+          'openingBalance', 'currentBalance', 'notes',
+          'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == customerId &&
+        isValidId(data.id) &&
+        data.businessId == businessId &&
+        isStr(data.name, 1, 160) &&
+        isStr(data.address, 0, 300) &&
+        isStr(data.phone, 0, 40) &&
+        isNum(data.openingBalance) &&
+        isNum(data.currentBalance) &&
+        isStr(data.notes, 0, 400) &&
+        isValidId(data.createdByUid) &&
+        isStr(data.createdByName, 1, 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChallanPayments(p) {
+      return p is map &&
+        p.keys().hasAll([
+          'cashAmount', 'cashNote', 'bankAmount', 'bankNote',
+          'otherAmount', 'otherNote', 'extraPayments', 'totalPayments'
+        ]) &&
+        p.keys().hasOnly([
+          'cashAmount', 'cashNote', 'bankAmount', 'bankNote',
+          'otherAmount', 'otherNote', 'extraPayments', 'totalPayments'
+        ]) &&
+        isNum(p.cashAmount) &&
+        isStr(p.cashNote, 0, 160) &&
+        isNum(p.bankAmount) &&
+        isStr(p.bankNote, 0, 160) &&
+        isNum(p.otherAmount) &&
+        isStr(p.otherNote, 0, 160) &&
+        p.extraPayments is list && p.extraPayments.size() <= 20 &&
+        (p.extraPayments.size() == 0 || p.extraPayments[0] is map) &&
+        isNum(p.totalPayments);
+    }
+
+    function isValidFreight(f) {
+      return f is map &&
+        f.keys().hasAll([
+          'enabled', 'showOnPrint', 'totalWeightKg', 'ratePerTon',
+          'totalCarrying', 'advancePaid', 'netPayable', 'driverNote'
+        ]) &&
+        f.keys().hasOnly([
+          'enabled', 'showOnPrint', 'totalWeightKg', 'ratePerTon',
+          'totalCarrying', 'advancePaid', 'netPayable', 'driverNote'
+        ]) &&
+        f.enabled is bool &&
+        f.showOnPrint is bool &&
+        isNum(f.totalWeightKg) && f.totalWeightKg >= 0 &&
+        isNum(f.ratePerTon) && f.ratePerTon >= 0 &&
+        isNum(f.totalCarrying) && f.totalCarrying >= 0 &&
+        isNum(f.advancePaid) && f.advancePaid >= 0 &&
+        isNum(f.netPayable) &&
+        isStr(f.driverNote, 0, 200);
+    }
+
+    function isValidChallan(data, businessId, challanId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'challanNo', 'challanSeq',
+          'despatchDate', 'otherDate', 'khataNote',
+          'customerId', 'customerName', 'customerAddress', 'customerPhone', 'vehicleNo',
+          'items', 'totalBags', 'totalWeight', 'challanAmount',
+          'previousBalance', 'payments', 'remainingBalance', 'netBalanceDue',
+          'freight', 'status',
+          'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'businessId', 'challanNo', 'challanSeq',
+          'despatchDate', 'otherDate', 'khataNote',
+          'customerId', 'customerName', 'customerAddress', 'customerPhone', 'vehicleNo',
+          'items', 'totalBags', 'totalWeight', 'challanAmount',
+          'previousBalance', 'payments', 'remainingBalance', 'netBalanceDue',
+          'freight', 'status',
+          'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == challanId &&
+        isValidId(data.id) &&
+        data.businessId == businessId &&
+        isStr(data.challanNo, 1, 60) &&
+        isNum(data.challanSeq) && data.challanSeq >= 0 &&
+        isStr(data.despatchDate, 1, 32) &&
+        isStr(data.otherDate, 0, 32) &&
+        isStr(data.khataNote, 0, 200) &&
+        isStr(data.customerId, 0, 128) &&
+        isStr(data.customerName, 1, 160) &&
+        isStr(data.customerAddress, 0, 300) &&
+        isStr(data.customerPhone, 0, 40) &&
+        isStr(data.vehicleNo, 0, 60) &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+        data.items[0] is map &&
+        isNum(data.totalBags) && data.totalBags >= 0 &&
+        isNum(data.totalWeight) && data.totalWeight >= 0 &&
+        isNum(data.challanAmount) && data.challanAmount >= 0 &&
+        isNum(data.previousBalance) &&
+        isValidChallanPayments(data.payments) &&
+        isNum(data.remainingBalance) &&
+        isNum(data.netBalanceDue) &&
+        isValidFreight(data.freight) &&
+        data.status in ['active', 'cancelled'] &&
+        isValidId(data.createdByUid) &&
+        isStr(data.createdByName, 1, 120) &&
+        isValidId(data.updatedByUid) &&
+        isStr(data.updatedByName, 1, 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLedgerEntry(data, businessId, entryId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'customerId', 'customerName', 'date', 'type',
+          'referenceNo', 'challanId', 'description', 'debit', 'credit',
+          'paymentMode', 'runningBalance', 'createdByUid', 'createdByName', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'businessId', 'customerId', 'customerName', 'date', 'type',
+          'referenceNo', 'challanId', 'description', 'debit', 'credit',
+          'paymentMode', 'runningBalance', 'createdByUid', 'createdByName', 'createdAt'
+        ]) &&
+        data.id == entryId &&
+        isValidId(data.id) &&
+        data.businessId == businessId &&
+        isValidId(data.customerId) &&
+        isStr(data.customerName, 1, 160) &&
+        isStr(data.date, 1, 32) &&
+        data.type in ['opening', 'challan', 'payment', 'adjustment'] &&
+        isStr(data.referenceNo, 0, 80) &&
+        isStr(data.challanId, 0, 128) &&
+        isStr(data.description, 0, 300) &&
+        isNum(data.debit) && data.debit >= 0 &&
+        isNum(data.credit) && data.credit >= 0 &&
+        data.paymentMode in ['cash', 'bank_upi', 'other', 'mixed', 'none'] &&
+        isNum(data.runningBalance) &&
+        isValidId(data.createdByUid) &&
+        isStr(data.createdByName, 1, 120) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data, businessId, logId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'actorUid', 'actorName', 'actorRole',
+          'action', 'entityType', 'entityId', 'summary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'businessId', 'actorUid', 'actorName', 'actorRole',
+          'action', 'entityType', 'entityId', 'summary', 'createdAt'
+        ]) &&
+        data.id == logId &&
+        isValidId(data.id) &&
+        data.businessId == businessId &&
+        isValidId(data.actorUid) &&
+        isStr(data.actorName, 1, 120) &&
+        data.actorRole in ['super_admin', 'business_admin', 'staff'] &&
+        isStr(data.action, 1, 80) &&
+        data.entityType in ['challan', 'customer', 'payment', 'staff', 'profile', 'tenant'] &&
+        isStr(data.entityId, 0, 128) &&
+        isStr(data.summary, 1, 300) &&
+        data.createdAt is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // 1. User Profiles (Strict PII Isolation)
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isSuperAdmin());
+      allow list: if isSuperAdmin();
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isSuperAdmin() || incoming().role in ['pending', 'business_admin', 'staff']);
+
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'businessId', 'role', 'updatedAt']) &&
+            incoming().role in ['pending', 'business_admin', 'staff']
+          )
+        );
+
+      allow delete: if isSuperAdmin() && isValidId(userId);
+    }
+
+    // 2. Staff Invitations (Top-level, queryable strictly by invitee email or business admin)
+    match /staffInvites/{inviteId} {
+      allow get: if isVerified() && isValidId(inviteId) && (
+        isSuperAdmin() ||
+        (resource != null && existing().email == request.auth.token.email) ||
+        (resource != null && isBusinessAdmin(existing().businessId))
+      );
+
+      allow list: if isVerified() && (
+        isSuperAdmin() ||
+        resource.data.email == request.auth.token.email ||
+        isBusinessAdmin(resource.data.businessId)
+      );
+
+      allow create: if isVerified() &&
+        isValidId(inviteId) &&
+        isValidStaffInvite(incoming(), inviteId) &&
+        incoming().invitedByUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        businessExists(incoming().businessId) &&
+        isBusinessAdmin(incoming().businessId);
+
+      allow update: if isVerified() &&
+        isValidId(inviteId) &&
+        isValidStaffInvite(incoming(), inviteId) &&
+        incoming().id == existing().id &&
+        incoming().businessId == existing().businessId &&
+        incoming().email == existing().email &&
+        incoming().invitedByUid == existing().invitedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          // Action: Business Admin updates permissions/details or revokes
+          (
+            isBusinessAdmin(existing().businessId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'roleTitle', 'permissions', 'status', 'updatedAt'])
+          ) ||
+          // Action: Invitee accepts pending invite
+          (
+            existing().status == 'pending' &&
+            existing().email == request.auth.token.email &&
+            incoming().status == 'accepted' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(inviteId) && (
+        isSuperAdmin() || isBusinessAdmin(existing().businessId)
+      );
+    }
+
+    // 3. Businesses (Multi-Tenant Root)
+    match /businesses/{businessId} {
+      allow get: if isVerified() && isValidId(businessId) && (
+        isSuperAdmin() ||
+        (resource != null && existing().ownerUid == request.auth.uid) ||
+        memberExists(businessId)
+      );
+
+      allow list: if isVerified() && (
+        isSuperAdmin() ||
+        resource.data.ownerUid == request.auth.uid
+      );
+
+      allow create: if isVerified() &&
+        isValidId(businessId) &&
+        isValidBusiness(incoming(), businessId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            incoming().ownerEmail == request.auth.token.email &&
+            incoming().status == 'active' &&
+            incoming().challanCount == 0 &&
+            incoming().staffCount == 1 &&
+            incoming().planLimitChallans <= 1000 &&
+            incoming().planLimitStaff <= 10
+          )
+        );
+
+      allow update: if isVerified() &&
+        isValidId(businessId) &&
+        isValidBusiness(incoming(), businessId) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 0: Super Admin full tenant governance
+          isSuperAdmin() ||
+          // Action: Business Admin updates branding profile or counters
+          (
+            isBusinessAdmin(businessId) &&
+            incoming().challanCount <= existing().planLimitChallans &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['profile', 'staffCount', 'challanCount', 'updatedAt'])
+          ) ||
+          // Action: Permitted staff increments challanCount & nextChallanNo only
+          (
+            hasPermission(businessId, 'canCreateChallan') &&
+            incoming().challanCount <= existing().planLimitChallans &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['challanCount', 'profile', 'updatedAt']) &&
+            incoming().profile.diff(existing().profile).affectedKeys().hasOnly(['nextChallanNo'])
+          )
+        );
+
+      allow delete: if isSuperAdmin() && isValidId(businessId);
+
+      // 3a. Business Members (Admin & Staff)
+      match /members/{memberUid} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(memberUid) && (
+          isSuperAdmin() ||
+          request.auth.uid == memberUid ||
+          isBusinessAdmin(businessId)
+        );
+
+        allow list: if isVerified() && canAccessBusiness(businessId) && resource.data.businessId == businessId;
+
+        allow create: if isVerified() &&
+          isValidId(businessId) &&
+          isValidId(memberUid) &&
+          isValidMember(incoming(), businessId, memberUid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (businessExists(businessId) || businessExistsAfter(businessId)) &&
+          (
+            isSuperAdmin() ||
+            isBusinessOwner(businessId) ||
+            (
+              isBusinessOwnerAfter(businessId) &&
+              memberUid == request.auth.uid &&
+              incoming().email == request.auth.token.email &&
+              incoming().role == 'business_admin' &&
+              incoming().active == true
+            ) ||
+            isBusinessAdmin(businessId) ||
+            // Action: Verified invitee claims a pending staff invite with exact granted permissions
+            (
+              memberUid == request.auth.uid &&
+              incoming().email == request.auth.token.email &&
+              incoming().role == 'staff' &&
+              incoming().active == true &&
+              hasValidPendingInvite(businessId, incoming().inviteId, incoming().permissions)
+            )
+          );
+
+        allow update: if isVerified() &&
+          isValidId(businessId) &&
+          isValidId(memberUid) &&
+          isValidMember(incoming(), businessId, memberUid) &&
+          incoming().uid == existing().uid &&
+          incoming().businessId == existing().businessId &&
+          incoming().email == existing().email &&
+          incoming().inviteId == existing().inviteId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isSuperAdmin() ||
+            (
+              isBusinessAdmin(businessId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'roleTitle', 'role', 'active', 'permissions', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerified() && isValidId(businessId) && isValidId(memberUid) && (
+          isSuperAdmin() || isBusinessAdmin(businessId)
+        );
+      }
+
+      // 3b. Customers (Khata Accounts)
+      match /customers/{customerId} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(customerId) && canAccessBusiness(businessId);
+        allow list: if isVerified() && canAccessBusiness(businessId) && resource.data.businessId == businessId;
+
+        allow create: if isVerified() &&
+          isValidId(businessId) &&
+          isValidId(customerId) &&
+          isValidCustomer(incoming(), businessId, customerId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (hasPermission(businessId, 'canManageCustomers') || hasPermission(businessId, 'canCreateChallan'));
+
+        allow update: if isVerified() &&
+          isValidId(businessId) &&
+          isValidId(customerId) &&
+          isValidCustomer(incoming(), businessId, customerId) &&
+          incoming().id == existing().id &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isSuperAdmin() ||
+            // Action: Full customer edit by admin or customer manager
+            (
+              hasPermission(businessId, 'canManageCustomers') &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'openingBalance', 'currentBalance', 'notes', 'updatedAt'])
+            ) ||
+            // Action: Balance update during challan or payment entry
+            (
+              (hasPermission(businessId, 'canCreateChallan') || hasPermission(businessId, 'canRecordPayments')) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['currentBalance', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerified() && isValidId(businessId) && isValidId(customerId) && isBusinessAdmin(businessId);
+      }
+
+      // 3c. Challans
+      match /challans/{challanId} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(challanId) && canAccessBusiness(businessId);
+        allow list: if isVerified() && canAccessBusiness(businessId) && resource.data.businessId == businessId;
+
+        allow create: if isVerified() &&
+          isValidId(businessId) &&
+          isValidId(challanId) &&
+          isValidChallan(incoming(), businessId, challanId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().status == 'active' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasPermission(businessId, 'canCreateChallan');
+
+        allow update: if isVerified() &&
+          isValidId(businessId) &&
+          isValidId(challanId) &&
+          isValidChallan(incoming(), businessId, challanId) &&
+          incoming().id == existing().id &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdByName == existing().createdByName &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (
+            isSuperAdmin() ||
+            isBusinessAdmin(businessId) ||
+            // Action: Permitted staff updates an active challan (terminal cancelled state locked)
+            (
+              existing().status == 'active' &&
+              hasPermission(businessId, 'canEditChallan') &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'challanNo', 'despatchDate', 'otherDate', 'khataNote',
+                'customerId', 'customerName', 'customerAddress', 'customerPhone', 'vehicleNo',
+                'items', 'totalBags', 'totalWeight', 'challanAmount',
+                'previousBalance', 'payments', 'remainingBalance', 'netBalanceDue',
+                'freight', 'status', 'updatedByUid', 'updatedByName', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerified() && isValidId(businessId) && isValidId(challanId) && (
+          isSuperAdmin() || hasPermission(businessId, 'canDeleteChallan')
+        );
+      }
+
+      // 3d. Ledger Entries (Customer Khata Book)
+      match /ledgerEntries/{entryId} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(entryId) && canAccessBusiness(businessId);
+        allow list: if isVerified() && canAccessBusiness(businessId) && resource.data.businessId == businessId;
+
+        allow create: if isVerified() &&
+          isValidId(businessId) &&
+          isValidId(entryId) &&
+          isValidLedgerEntry(incoming(), businessId, entryId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          (hasPermission(businessId, 'canCreateChallan') || hasPermission(businessId, 'canRecordPayments') || hasPermission(businessId, 'canManageCustomers'));
+
+        allow update: if isSuperAdmin() &&
+          isValidId(businessId) &&
+          isValidId(entryId) &&
+          isValidLedgerEntry(incoming(), businessId, entryId) &&
+          incoming().createdAt == existing().createdAt;
+
+        allow delete: if isVerified() && isValidId(businessId) && isValidId(entryId) && (
+          isSuperAdmin() || isBusinessAdmin(businessId)
+        );
+      }
+
+      // 3e. Activity Logs (Immutable Staff Audit Trail)
+      match /activityLogs/{logId} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(logId) && canAccessBusiness(businessId);
+        allow list: if isVerified() && canAccessBusiness(businessId) && resource.data.businessId == businessId;
+
+        allow create: if isVerified() &&
+          isValidId(businessId) &&
+          isValidId(logId) &&
+          isValidActivityLog(incoming(), businessId, logId) &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          canAccessBusiness(businessId);
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

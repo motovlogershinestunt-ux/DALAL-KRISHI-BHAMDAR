@@ -1,0 +1,768 @@
+import type {
+  ActivityLog,
+  BusinessMember,
+  BusinessProfile,
+  BusinessTenant,
+  Challan,
+  Customer,
+  LedgerEntry,
+  StaffInvite,
+} from '../types';
+import { DEFAULT_STAFF_PERMISSIONS, FULL_ADMIN_PERMISSIONS } from '../types';
+import {
+  calculateChallanTotals,
+  calculateFreight,
+  calculateItemRow,
+  calculateLedgerBalance,
+  calculatePaymentSummary,
+} from '../utils/calculations';
+
+export interface DemoStoreState {
+  businesses: BusinessTenant[];
+  membersByBusiness: Record<string, BusinessMember[]>;
+  invites: StaffInvite[];
+  customersByBusiness: Record<string, Customer[]>;
+  challansByBusiness: Record<string, Challan[]>;
+  ledgerByBusiness: Record<string, LedgerEntry[]>;
+  logsByBusiness: Record<string, ActivityLog[]>;
+}
+
+export const DALAL_PROFILE: BusinessProfile = {
+  businessName: 'DALAL KRISHI BHANDER',
+  tagline: 'Wholesale Fertilizers, Hybrid Seeds & Agri-Inputs Supplier',
+  proprietorName: 'Subrata Dalal',
+  address: 'Station Road, Memari, Purba Bardhaman, West Bengal - 713146',
+  mobileNumbers: '+91 98320 44120 / +91 94341 88210',
+  headerGreeting: 'জয় মা কালী · Shree Ganeshay Namah',
+  logoText: 'DKB',
+  khataLabel: 'Khata / Season Note',
+  challanPrefix: 'DKB',
+  nextChallanNo: 1005,
+  defaultFreightRatePerTon: 1350,
+};
+
+function makeSeedChallan(params: {
+  id: string;
+  businessId: string;
+  challanNo: string;
+  challanSeq: number;
+  despatchDate: string;
+  otherDate: string;
+  khataNote: string;
+  customer: Customer;
+  vehicleNo: string;
+  items: Array<{
+    id: string;
+    name: string;
+    bags: number;
+    weightPerUnit: number;
+    rate: number;
+    rateUnit: 'quintal' | 'kg';
+  }>;
+  previousBalance: number;
+  cashAmount: number;
+  cashNote: string;
+  bankAmount: number;
+  bankNote: string;
+  otherAmount: number;
+  otherNote: string;
+  freightEnabled: boolean;
+  freightShowOnPrint: boolean;
+  ratePerTon: number;
+  advancePaid: number;
+  driverNote: string;
+  createdByUid: string;
+  createdByName: string;
+  createdAt: string;
+}): Challan {
+  const computedItems = params.items.map((item) => calculateItemRow(item));
+  const totals = calculateChallanTotals(computedItems);
+  const payments = calculatePaymentSummary({
+    cashAmount: params.cashAmount,
+    cashNote: params.cashNote,
+    bankAmount: params.bankAmount,
+    bankNote: params.bankNote,
+    otherAmount: params.otherAmount,
+    otherNote: params.otherNote,
+    extraPayments: [],
+  });
+  const ledger = calculateLedgerBalance({
+    previousBalance: params.previousBalance,
+    totalPayments: payments.totalPayments,
+    challanAmount: totals.challanAmount,
+  });
+  const freight = calculateFreight({
+    enabled: params.freightEnabled,
+    showOnPrint: params.freightShowOnPrint,
+    totalWeightKg: totals.totalWeight,
+    ratePerTon: params.ratePerTon,
+    advancePaid: params.advancePaid,
+    driverNote: params.driverNote,
+  });
+
+  return {
+    id: params.id,
+    businessId: params.businessId,
+    challanNo: params.challanNo,
+    challanSeq: params.challanSeq,
+    despatchDate: params.despatchDate,
+    otherDate: params.otherDate,
+    khataNote: params.khataNote,
+    customerId: params.customer.id,
+    customerName: params.customer.name,
+    customerAddress: params.customer.address,
+    customerPhone: params.customer.phone,
+    vehicleNo: params.vehicleNo,
+    items: computedItems,
+    totalBags: totals.totalBags,
+    totalWeight: totals.totalWeight,
+    challanAmount: totals.challanAmount,
+    previousBalance: params.previousBalance,
+    payments,
+    remainingBalance: ledger.remainingBalance,
+    netBalanceDue: ledger.netBalanceDue,
+    freight,
+    status: 'active',
+    createdByUid: params.createdByUid,
+    createdByName: params.createdByName,
+    updatedByUid: params.createdByUid,
+    updatedByName: params.createdByName,
+    createdAt: params.createdAt,
+    updatedAt: params.createdAt,
+  };
+}
+
+export function createInitialDemoState(): DemoStoreState {
+  const dkbId = 'dalal-krishi-bhander';
+  const ganeshId = 'shree-ganesh-agro';
+  const bengalId = 'bengal-seed-house';
+
+  const dkbCustomers: Customer[] = [
+    {
+      id: 'cust-biswajit',
+      businessId: dkbId,
+      name: 'Biswajit Krishi Kendra',
+      address: 'Boinchi Gram, Hooghly, WB',
+      phone: '9832145609',
+      openingBalance: 42000,
+      currentBalance: 74500,
+      notes: 'Regular potato & paddy fertilizer buyer — 15 day settlement',
+      createdByUid: 'demo-super-admin',
+      createdByName: 'Subrata Dalal',
+      createdAt: '2026-11-12T08:30:00.000Z',
+      updatedAt: '2026-12-04T11:20:00.000Z',
+    },
+    {
+      id: 'cust-ma-tara',
+      businessId: dkbId,
+      name: 'Maa Tara Agro Centre',
+      address: 'Kalna More, Purba Bardhaman, WB',
+      phone: '9434091122',
+      openingBalance: 18500,
+      currentBalance: 38250,
+      notes: 'Preferred UPI settlement via HDFC',
+      createdByUid: 'demo-staff-1',
+      createdByName: 'Tapas Mondal',
+      createdAt: '2026-11-18T09:15:00.000Z',
+      updatedAt: '2026-12-03T16:10:00.000Z',
+    },
+    {
+      id: 'cust-saha-bhander',
+      businessId: dkbId,
+      name: 'Saha Beej & Sar Bhander',
+      address: 'Pandua Bazar, Hooghly, WB',
+      phone: '9732188450',
+      openingBalance: 0,
+      currentBalance: 16400,
+      notes: 'Weekly lorry delivery on Fridays',
+      createdByUid: 'demo-super-admin',
+      createdByName: 'Subrata Dalal',
+      createdAt: '2026-11-22T10:00:00.000Z',
+      updatedAt: '2026-12-01T14:40:00.000Z',
+    },
+    {
+      id: 'cust-nabin-farmers',
+      businessId: dkbId,
+      name: 'Nabin Krishak Samity',
+      address: 'Jamalpur, Purba Bardhaman, WB',
+      phone: '9609123401',
+      openingBalance: 12000,
+      currentBalance: 0,
+      notes: 'Account cleared for Rabi season',
+      createdByUid: 'demo-staff-1',
+      createdByName: 'Tapas Mondal',
+      createdAt: '2026-11-25T11:00:00.000Z',
+      updatedAt: '2026-12-02T17:05:00.000Z',
+    },
+  ];
+
+  const ch1 = makeSeedChallan({
+    id: 'ch-dkb-1004',
+    businessId: dkbId,
+    challanNo: 'DKB-1004',
+    challanSeq: 1004,
+    despatchDate: '2026-12-04',
+    otherDate: '2026-12-03',
+    khataNote: 'Rabi Khata #14 — Potato Season',
+    customer: dkbCustomers[0],
+    vehicleNo: 'WB-41-K-9021',
+    items: [
+      { id: 'it-1', name: 'IFFCO DAP 18:46:0 (50 Kg)', bags: 30, weightPerUnit: 50, rate: 2740, rateUnit: 'quintal' },
+      { id: 'it-2', name: 'Neem Coated Urea (45 Kg)', bags: 40, weightPerUnit: 45, rate: 620, rateUnit: 'quintal' },
+      { id: 'it-3', name: 'MOP Potash Red (50 Kg)', bags: 10, weightPerUnit: 50, rate: 3440, rateUnit: 'quintal' },
+    ],
+    previousBalance: 42000,
+    cashAmount: 15000,
+    cashNote: 'Cash handed to counter (04 Dec)',
+    bankAmount: 20000,
+    bankNote: 'SBI NEFT Ref #88412',
+    otherAmount: 1960,
+    otherNote: 'Empty bag credit adjustment',
+    freightEnabled: true,
+    freightShowOnPrint: true,
+    ratePerTon: 1350,
+    advancePaid: 2000,
+    driverNote: 'Driver: Raju Sk (98322-11092)',
+    createdByUid: 'demo-super-admin',
+    createdByName: 'Subrata Dalal',
+    createdAt: '2026-12-04T11:20:00.000Z',
+  });
+  // Sync customer current balance with netBalanceDue of latest challan
+  dkbCustomers[0].currentBalance = ch1.netBalanceDue;
+
+  const ch2 = makeSeedChallan({
+    id: 'ch-dkb-1003',
+    businessId: dkbId,
+    challanNo: 'DKB-1003',
+    challanSeq: 1003,
+    despatchDate: '2026-12-03',
+    otherDate: '2026-12-02',
+    khataNote: 'Rabi Khata #12',
+    customer: dkbCustomers[1],
+    vehicleNo: 'WB-53-B-4418',
+    items: [
+      { id: 'it-4', name: 'NPK 10:26:26 Complex (50 Kg)', bags: 25, weightPerUnit: 50, rate: 2940, rateUnit: 'quintal' },
+      { id: 'it-5', name: 'Mustard Oil Cake / খোল (50 Kg)', bags: 15, weightPerUnit: 50, rate: 3100, rateUnit: 'quintal' },
+    ],
+    previousBalance: 18500,
+    cashAmount: 10000,
+    cashNote: 'Cash received',
+    bankAmount: 30000,
+    bankNote: 'HDFC UPI #551903',
+    otherAmount: 250,
+    otherNote: 'Rounding discount',
+    freightEnabled: true,
+    freightShowOnPrint: false,
+    ratePerTon: 1200,
+    advancePaid: 1000,
+    driverNote: 'Internal lorry freight — office copy only',
+    createdByUid: 'demo-staff-1',
+    createdByName: 'Tapas Mondal',
+    createdAt: '2026-12-03T16:10:00.000Z',
+  });
+  dkbCustomers[1].currentBalance = ch2.netBalanceDue;
+
+  const ch3 = makeSeedChallan({
+    id: 'ch-dkb-1002',
+    businessId: dkbId,
+    challanNo: 'DKB-1002',
+    challanSeq: 1002,
+    despatchDate: '2026-12-01',
+    otherDate: '2026-11-30',
+    khataNote: 'Seed Despatch #08',
+    customer: dkbCustomers[2],
+    vehicleNo: 'WB-15-C-7704',
+    items: [
+      { id: 'it-6', name: 'Kufri Jyoti Potato Seed (50 Kg)', bags: 20, weightPerUnit: 50, rate: 2640, rateUnit: 'quintal' },
+    ],
+    previousBalance: 0,
+    cashAmount: 10000,
+    cashNote: 'Part cash payment at loading',
+    bankAmount: 0,
+    bankNote: '',
+    otherAmount: 0,
+    otherNote: '',
+    freightEnabled: false,
+    freightShowOnPrint: false,
+    ratePerTon: 1350,
+    advancePaid: 0,
+    driverNote: '',
+    createdByUid: 'demo-super-admin',
+    createdByName: 'Subrata Dalal',
+    createdAt: '2026-12-01T14:40:00.000Z',
+  });
+  dkbCustomers[2].currentBalance = ch3.netBalanceDue;
+
+  const dkbLedger: LedgerEntry[] = [
+    {
+      id: 'led-1',
+      businessId: dkbId,
+      customerId: dkbCustomers[0].id,
+      customerName: dkbCustomers[0].name,
+      date: '2026-11-12',
+      type: 'opening',
+      referenceNo: 'OPENING',
+      challanId: '',
+      description: 'Opening Khata Balance brought forward',
+      debit: 42000,
+      credit: 0,
+      paymentMode: 'none',
+      runningBalance: 42000,
+      createdByUid: 'demo-super-admin',
+      createdByName: 'Subrata Dalal',
+      createdAt: '2026-11-12T08:30:00.000Z',
+    },
+    {
+      id: 'led-2',
+      businessId: dkbId,
+      customerId: dkbCustomers[0].id,
+      customerName: dkbCustomers[0].name,
+      date: '2026-12-04',
+      type: 'payment',
+      referenceNo: 'DKB-1004',
+      challanId: ch1.id,
+      description: 'Payments on Challan DKB-1004 (Cash ₹15,000 + Bank ₹20,000 + Adj ₹1,960)',
+      debit: 0,
+      credit: ch1.payments.totalPayments,
+      paymentMode: 'mixed',
+      runningBalance: ch1.remainingBalance,
+      createdByUid: 'demo-super-admin',
+      createdByName: 'Subrata Dalal',
+      createdAt: '2026-12-04T11:20:00.000Z',
+    },
+    {
+      id: 'led-3',
+      businessId: dkbId,
+      customerId: dkbCustomers[0].id,
+      customerName: dkbCustomers[0].name,
+      date: '2026-12-04',
+      type: 'challan',
+      referenceNo: 'DKB-1004',
+      challanId: ch1.id,
+      description: 'Despatch Challan DKB-1004 (80 bags · 3,800 Kg · WB-41-K-9021)',
+      debit: ch1.challanAmount,
+      credit: 0,
+      paymentMode: 'none',
+      runningBalance: ch1.netBalanceDue,
+      createdByUid: 'demo-super-admin',
+      createdByName: 'Subrata Dalal',
+      createdAt: '2026-12-04T11:20:01.000Z',
+    },
+    {
+      id: 'led-4',
+      businessId: dkbId,
+      customerId: dkbCustomers[1].id,
+      customerName: dkbCustomers[1].name,
+      date: '2026-11-18',
+      type: 'opening',
+      referenceNo: 'OPENING',
+      challanId: '',
+      description: 'Opening Khata Balance brought forward',
+      debit: 18500,
+      credit: 0,
+      paymentMode: 'none',
+      runningBalance: 18500,
+      createdByUid: 'demo-staff-1',
+      createdByName: 'Tapas Mondal',
+      createdAt: '2026-11-18T09:15:00.000Z',
+    },
+    {
+      id: 'led-5',
+      businessId: dkbId,
+      customerId: dkbCustomers[1].id,
+      customerName: dkbCustomers[1].name,
+      date: '2026-12-03',
+      type: 'payment',
+      referenceNo: 'DKB-1003',
+      challanId: ch2.id,
+      description: 'Payments on Challan DKB-1003 (Cash ₹10,000 + UPI ₹30,000 + Adj ₹250)',
+      debit: 0,
+      credit: ch2.payments.totalPayments,
+      paymentMode: 'mixed',
+      runningBalance: ch2.remainingBalance,
+      createdByUid: 'demo-staff-1',
+      createdByName: 'Tapas Mondal',
+      createdAt: '2026-12-03T16:10:00.000Z',
+    },
+    {
+      id: 'led-6',
+      businessId: dkbId,
+      customerId: dkbCustomers[1].id,
+      customerName: dkbCustomers[1].name,
+      date: '2026-12-03',
+      type: 'challan',
+      referenceNo: 'DKB-1003',
+      challanId: ch2.id,
+      description: 'Despatch Challan DKB-1003 (40 bags · 2,000 Kg · WB-53-B-4418)',
+      debit: ch2.challanAmount,
+      credit: 0,
+      paymentMode: 'none',
+      runningBalance: ch2.netBalanceDue,
+      createdByUid: 'demo-staff-1',
+      createdByName: 'Tapas Mondal',
+      createdAt: '2026-12-03T16:10:01.000Z',
+    },
+    {
+      id: 'led-7',
+      businessId: dkbId,
+      customerId: dkbCustomers[2].id,
+      customerName: dkbCustomers[2].name,
+      date: '2026-12-01',
+      type: 'payment',
+      referenceNo: 'DKB-1002',
+      challanId: ch3.id,
+      description: 'Cash payment with Challan DKB-1002',
+      debit: 0,
+      credit: ch3.payments.totalPayments,
+      paymentMode: 'cash',
+      runningBalance: -10000,
+      createdByUid: 'demo-super-admin',
+      createdByName: 'Subrata Dalal',
+      createdAt: '2026-12-01T14:40:00.000Z',
+    },
+    {
+      id: 'led-8',
+      businessId: dkbId,
+      customerId: dkbCustomers[2].id,
+      customerName: dkbCustomers[2].name,
+      date: '2026-12-01',
+      type: 'challan',
+      referenceNo: 'DKB-1002',
+      challanId: ch3.id,
+      description: 'Despatch Challan DKB-1002 (20 bags · 1,000 Kg · WB-15-C-7704)',
+      debit: ch3.challanAmount,
+      credit: 0,
+      paymentMode: 'none',
+      runningBalance: ch3.netBalanceDue,
+      createdByUid: 'demo-super-admin',
+      createdByName: 'Subrata Dalal',
+      createdAt: '2026-12-01T14:40:01.000Z',
+    },
+    {
+      id: 'led-9',
+      businessId: dkbId,
+      customerId: dkbCustomers[3].id,
+      customerName: dkbCustomers[3].name,
+      date: '2026-11-25',
+      type: 'opening',
+      referenceNo: 'OPENING',
+      challanId: '',
+      description: 'Opening Khata Balance',
+      debit: 12000,
+      credit: 0,
+      paymentMode: 'none',
+      runningBalance: 12000,
+      createdByUid: 'demo-staff-1',
+      createdByName: 'Tapas Mondal',
+      createdAt: '2026-11-25T11:00:00.000Z',
+    },
+    {
+      id: 'led-10',
+      businessId: dkbId,
+      customerId: dkbCustomers[3].id,
+      customerName: dkbCustomers[3].name,
+      date: '2026-12-02',
+      type: 'payment',
+      referenceNo: 'PAY-091',
+      challanId: '',
+      description: 'Full settlement received via UPI',
+      debit: 0,
+      credit: 12000,
+      paymentMode: 'bank_upi',
+      runningBalance: 0,
+      createdByUid: 'demo-staff-1',
+      createdByName: 'Tapas Mondal',
+      createdAt: '2026-12-02T17:05:00.000Z',
+    },
+  ];
+
+  const ganeshCustomers: Customer[] = [
+    {
+      id: 'cust-ganesh-1',
+      businessId: ganeshId,
+      name: 'Kisan Seva Kendra',
+      address: 'Arambagh, Hooghly, WB',
+      phone: '9831100291',
+      openingBalance: 15000,
+      currentBalance: 29500,
+      notes: 'Regular grain & fertilizer dealer',
+      createdByUid: 'demo-tenant-owner-2',
+      createdByName: 'Ramesh Agarwal',
+      createdAt: '2026-11-20T09:00:00.000Z',
+      updatedAt: '2026-12-02T12:00:00.000Z',
+    },
+  ];
+
+  const ganeshChallan = makeSeedChallan({
+    id: 'ch-sgat-201',
+    businessId: ganeshId,
+    challanNo: 'SGAT-0201',
+    challanSeq: 201,
+    despatchDate: '2026-12-02',
+    otherDate: '2026-12-01',
+    khataNote: 'Winter Khata',
+    customer: ganeshCustomers[0],
+    vehicleNo: 'WB-19-G-3302',
+    items: [
+      { id: 'g-it-1', name: 'SSP Single Super Phosphate (50 Kg)', bags: 50, weightPerUnit: 50, rate: 980, rateUnit: 'quintal' },
+    ],
+    previousBalance: 15000,
+    cashAmount: 10000,
+    cashNote: 'Cash received',
+    bankAmount: 0,
+    bankNote: '',
+    otherAmount: 0,
+    otherNote: '',
+    freightEnabled: true,
+    freightShowOnPrint: true,
+    ratePerTon: 1100,
+    advancePaid: 1000,
+    driverNote: 'Local pickup',
+    createdByUid: 'demo-tenant-owner-2',
+    createdByName: 'Ramesh Agarwal',
+    createdAt: '2026-12-02T12:00:00.000Z',
+  });
+  ganeshCustomers[0].currentBalance = ganeshChallan.netBalanceDue;
+
+  const businesses: BusinessTenant[] = [
+    {
+      id: dkbId,
+      ownerUid: 'demo-super-admin',
+      ownerEmail: 'motovlogershinestunt@gmail.com',
+      status: 'active',
+      planLimitChallans: 50000,
+      planLimitStaff: 25,
+      challanCount: 3,
+      staffCount: 3,
+      profile: { ...DALAL_PROFILE },
+      createdAt: '2026-10-01T08:00:00.000Z',
+      updatedAt: '2026-12-04T11:20:00.000Z',
+    },
+    {
+      id: ganeshId,
+      ownerUid: 'demo-tenant-owner-2',
+      ownerEmail: 'ramesh.ganeshagro@example.com',
+      status: 'active',
+      planLimitChallans: 2000,
+      planLimitStaff: 8,
+      challanCount: 1,
+      staffCount: 2,
+      profile: {
+        businessName: 'SHREE GANESH AGRO TRADERS',
+        tagline: 'Dealers in Agro Chemicals, Fertilizers & Paddy Seeds',
+        proprietorName: 'Ramesh Agarwal',
+        address: 'Link Road, Arambagh, Hooghly, West Bengal - 712601',
+        mobileNumbers: '+91 98311 22014',
+        headerGreeting: 'Shree Ganeshay Namah',
+        logoText: 'SGAT',
+        khataLabel: 'Khata / Ledger Ref',
+        challanPrefix: 'SGAT',
+        nextChallanNo: 202,
+        defaultFreightRatePerTon: 1100,
+      },
+      createdAt: '2026-11-10T10:30:00.000Z',
+      updatedAt: '2026-12-02T12:00:00.000Z',
+    },
+    {
+      id: bengalId,
+      ownerUid: 'demo-tenant-owner-3',
+      ownerEmail: 'anirban.bengalseeds@example.com',
+      status: 'pending',
+      planLimitChallans: 500,
+      planLimitStaff: 3,
+      challanCount: 0,
+      staffCount: 1,
+      profile: {
+        businessName: 'BENGAL SEED & FERTILIZER HOUSE',
+        tagline: 'Certified Seeds & Crop Nutrition Centre',
+        proprietorName: 'Anirban Chatterjee',
+        address: 'Nabadwip Road, Krishnanagar, Nadia, WB - 741101',
+        mobileNumbers: '+91 90071 33490',
+        headerGreeting: 'জয় মা তারা',
+        logoText: 'BSFH',
+        khataLabel: 'Khata Book No.',
+        challanPrefix: 'BSF',
+        nextChallanNo: 1,
+        defaultFreightRatePerTon: 1250,
+      },
+      createdAt: '2026-12-04T09:15:00.000Z',
+      updatedAt: '2026-12-04T09:15:00.000Z',
+    },
+  ];
+
+  const membersByBusiness: Record<string, BusinessMember[]> = {
+    [dkbId]: [
+      {
+        uid: 'demo-super-admin',
+        businessId: dkbId,
+        email: 'motovlogershinestunt@gmail.com',
+        name: 'Subrata Dalal',
+        phone: '+91 98320 44120',
+        roleTitle: 'Proprietor & Platform Owner',
+        role: 'business_admin',
+        active: true,
+        inviteId: '',
+        permissions: { ...FULL_ADMIN_PERMISSIONS },
+        createdAt: '2026-10-01T08:00:00.000Z',
+        updatedAt: '2026-10-01T08:00:00.000Z',
+      },
+      {
+        uid: 'demo-staff-1',
+        businessId: dkbId,
+        email: 'tapas.counter@dalalkrishi.in',
+        name: 'Tapas Mondal',
+        phone: '+91 97331 55012',
+        roleTitle: 'Billing & Counter Staff',
+        role: 'staff',
+        active: true,
+        inviteId: 'inv-seed-1',
+        permissions: { ...DEFAULT_STAFF_PERMISSIONS, canViewFinancials: true },
+        createdAt: '2026-10-15T09:00:00.000Z',
+        updatedAt: '2026-11-28T10:00:00.000Z',
+      },
+      {
+        uid: 'demo-staff-2',
+        businessId: dkbId,
+        email: 'arup.godown@dalalkrishi.in',
+        name: 'Arup Santra',
+        phone: '+91 90642 78119',
+        roleTitle: 'Godown Despatch Clerk',
+        role: 'staff',
+        active: true,
+        inviteId: 'inv-seed-2',
+        permissions: {
+          canCreateChallan: true,
+          canEditChallan: false,
+          canDeleteChallan: false,
+          canViewFinancials: false,
+          canManageCustomers: false,
+          canRecordPayments: false,
+        },
+        createdAt: '2026-11-01T08:45:00.000Z',
+        updatedAt: '2026-11-01T08:45:00.000Z',
+      },
+    ],
+    [ganeshId]: [
+      {
+        uid: 'demo-tenant-owner-2',
+        businessId: ganeshId,
+        email: 'ramesh.ganeshagro@example.com',
+        name: 'Ramesh Agarwal',
+        phone: '+91 98311 22014',
+        roleTitle: 'Business Admin',
+        role: 'business_admin',
+        active: true,
+        inviteId: '',
+        permissions: { ...FULL_ADMIN_PERMISSIONS },
+        createdAt: '2026-11-10T10:30:00.000Z',
+        updatedAt: '2026-11-10T10:30:00.000Z',
+      },
+    ],
+    [bengalId]: [
+      {
+        uid: 'demo-tenant-owner-3',
+        businessId: bengalId,
+        email: 'anirban.bengalseeds@example.com',
+        name: 'Anirban Chatterjee',
+        phone: '+91 90071 33490',
+        roleTitle: 'Business Admin',
+        role: 'business_admin',
+        active: true,
+        inviteId: '',
+        permissions: { ...FULL_ADMIN_PERMISSIONS },
+        createdAt: '2026-12-04T09:15:00.000Z',
+        updatedAt: '2026-12-04T09:15:00.000Z',
+      },
+    ],
+  };
+
+  const logsByBusiness: Record<string, ActivityLog[]> = {
+    [dkbId]: [
+      {
+        id: 'log-1',
+        businessId: dkbId,
+        actorUid: 'demo-super-admin',
+        actorName: 'Subrata Dalal',
+        actorRole: 'super_admin',
+        action: 'Created Challan',
+        entityType: 'challan',
+        entityId: ch1.id,
+        summary: `Issued ${ch1.challanNo} for ${ch1.customerName} (80 bags, ₹${ch1.challanAmount.toLocaleString('en-IN')})`,
+        createdAt: '2026-12-04T11:20:00.000Z',
+      },
+      {
+        id: 'log-2',
+        businessId: dkbId,
+        actorUid: 'demo-staff-1',
+        actorName: 'Tapas Mondal',
+        actorRole: 'staff',
+        action: 'Created Challan',
+        entityType: 'challan',
+        entityId: ch2.id,
+        summary: `Issued ${ch2.challanNo} for ${ch2.customerName} (40 bags, ₹${ch2.challanAmount.toLocaleString('en-IN')})`,
+        createdAt: '2026-12-03T16:10:00.000Z',
+      },
+      {
+        id: 'log-3',
+        businessId: dkbId,
+        actorUid: 'demo-staff-1',
+        actorName: 'Tapas Mondal',
+        actorRole: 'staff',
+        action: 'Recorded Payment',
+        entityType: 'payment',
+        entityId: 'led-10',
+        summary: 'Logged ₹12,000.00 UPI payment from Nabin Krishak Samity (Balance settled)',
+        createdAt: '2026-12-02T17:05:00.000Z',
+      },
+      {
+        id: 'log-4',
+        businessId: dkbId,
+        actorUid: 'demo-super-admin',
+        actorName: 'Subrata Dalal',
+        actorRole: 'super_admin',
+        action: 'Created Challan',
+        entityType: 'challan',
+        entityId: ch3.id,
+        summary: `Issued ${ch3.challanNo} for ${ch3.customerName} (20 bags, ₹${ch3.challanAmount.toLocaleString('en-IN')})`,
+        createdAt: '2026-12-01T14:40:00.000Z',
+      },
+    ],
+    [ganeshId]: [
+      {
+        id: 'log-g-1',
+        businessId: ganeshId,
+        actorUid: 'demo-tenant-owner-2',
+        actorName: 'Ramesh Agarwal',
+        actorRole: 'business_admin',
+        action: 'Created Challan',
+        entityType: 'challan',
+        entityId: ganeshChallan.id,
+        summary: `Issued ${ganeshChallan.challanNo} for ${ganeshChallan.customerName}`,
+        createdAt: '2026-12-02T12:00:00.000Z',
+      },
+    ],
+    [bengalId]: [],
+  };
+
+  return {
+    businesses,
+    membersByBusiness,
+    invites: [],
+    customersByBusiness: {
+      [dkbId]: dkbCustomers,
+      [ganeshId]: ganeshCustomers,
+      [bengalId]: [],
+    },
+    challansByBusiness: {
+      [dkbId]: [ch1, ch2, ch3],
+      [ganeshId]: [ganeshChallan],
+      [bengalId]: [],
+    },
+    ledgerByBusiness: {
+      [dkbId]: dkbLedger,
+      [ganeshId]: [],
+      [bengalId]: [],
+    },
+    logsByBusiness,
+  };
+}

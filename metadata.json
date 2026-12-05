@@ -1,0 +1,6 @@
+{
+  "name": "KhataChallan — Multi-Tenant Challan, Billing & Khata SaaS",
+  "description": "Multi-tenant SaaS platform for Challan generation, Billing, Customer Khata Ledger, Transport Freight calculation, and Super Admin business management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
